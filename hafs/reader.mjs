@@ -18,15 +18,22 @@ let IDX=null;indexData().then(d=>{IDX=d;fillIndex();syncIndex(current)}).catch((
 const CROP={L:0.05,T:0.047,W:0.895,H:0.893};
 const pill=$('pospill');let pillT=0;
 function showPill(t){if(!pill)return;pill.textContent=t;pill.classList.add('show');clearTimeout(pillT);pillT=setTimeout(()=>pill.classList.remove('show'),1800)}
-let INK=null;fetch('./inkbox.json').then(r=>{if(!r.ok)throw Error('inkbox');return r.json()}).then(m=>{INK=m;const cv=stage.querySelector('.pageview canvas');if(cv)cv.style.marginLeft=(-(inkLeft(m[String(current)])/CROP.W*100))+'%'}).catch(()=>{});
+let INK=null;fetch('./inkbox.json').then(r=>{if(!r.ok)throw Error('inkbox');return r.json()}).then(m=>{INK=m;applyWindow(current)}).catch(()=>{});
 // Per-page horizontal window within the fixed-width crop: the window width never
 // changes (text size is identical on every page), but its position centers on the
 // page's measured ink so the alternating outer margin (which carries the juz/hizb
 // medallions on ~250 pages) is never clipped and never sits all on one side.
-function inkLeft(ink){if(!ink)return CROP.L;
- const L=ink[0],R=ink[1],W=CROP.W,INS=0.005;
- let cl=(L+R)/2-W/2;cl=Math.min(Math.max(cl,Math.max(0,R+INS-W)),Math.min(L-INS,1-W));
- return Math.min(Math.max(cl,0),1-W)}
+function pageWindow(ink){const INS=0.005,MAXW=CROP.W;
+ if(!ink)return{cl:CROP.L,w:MAXW};
+ const L=ink[0],R=ink[1],span=R-L+2*INS;
+ if(span>=0.86){let cl=(L+R)/2-MAXW/2;cl=Math.min(Math.max(cl,Math.max(0,R+INS-MAXW)),Math.min(L-INS,1-MAXW));
+  return{cl:Math.min(Math.max(cl,0),1-MAXW),w:MAXW}}
+ return{cl:Math.max(0,L-INS),w:span}}
+function applyWindow(n){const pv=stage.querySelector('.pageview');if(!pv)return;const cv=pv.querySelector('canvas');if(!cv)return;
+ const{cl,w}=pageWindow(INK&&INK[String(n)]);WIN={cl,w};zm={z:1,tx:0,ty:0};applyZoom();
+ cv.style.width=(100/w).toFixed(4)+'%';cv.style.marginLeft=(-(cl/w*100)).toFixed(4)+'%';
+ cv.style.marginTop=(-(CROP.T*142.962/w)).toFixed(4)+'%';
+ pv.style.aspectRatio=(w/(CROP.H*1.42962)).toFixed(5)}
 let MARKS=null;fetch('./marks.json').then(r=>{if(!r.ok)throw Error('marks');return r.json()}).then(m=>{MARKS=m}).catch(()=>{});
 function fillIndex(){const ss=$('surah-sel'),js=$('juz-sel'),ss2=$('surah-sel2');if(!ss||!js)return;
  ss.replaceChildren(new Option(msg('كل السور','All surahs'),''));
@@ -110,7 +117,7 @@ async function show(n){
   $('save-page').disabled=true;stage.replaceChildren();stage.removeAttribute('data-source-page');status.textContent=msg('جارٍ تحميل الصفحة والتحقق منها…','Loading and checking the page…');
   try {
     const canvas=await drawOfficial(n,3,{signal:controller.signal,cache:true});if(ticket!==seq)return;
-    const wrap=document.createElement('div');wrap.className='pageview';wrap.append(canvas);canvas.style.marginLeft=(-(inkLeft(INK&&INK[String(n)])/CROP.W*100))+'%';stage.replaceChildren(wrap);stage.dataset.sourcePage=n;stage.scrollTop=0;centerArtwork();
+    const wrap=document.createElement('div');wrap.className='pageview';wrap.append(canvas);stage.replaceChildren(wrap);applyWindow(n);stage.dataset.sourcePage=n;stage.scrollTop=0;centerArtwork();
     syncIndex(n);updateCrumb(n);
     status.textContent=msg(`صفحة ${n} من 604`,`Page ${n} of 604`);
     if(document.body.classList.contains('reading'))showPill(status.textContent);
@@ -128,7 +135,6 @@ async function show(n){
 $('prev').onclick=()=>show(current-1);$('next').onclick=()=>show(current+1);$('retry').onclick=()=>show(current);
 $('jump').onsubmit=e=>{e.preventDefault();show(input.valueAsNumber)};
 function centerArtwork(){requestAnimationFrame(()=>{stage.scrollLeft=stage.classList.contains('zoomed')?Math.round((stage.scrollWidth-stage.clientWidth)/2):0})}
-$('zoom').onclick=()=>{const on=stage.classList.toggle('zoomed');$('zoom').setAttribute('aria-pressed',String(on));$('zoom').textContent=on?msg('حجم الصفحة','Fit page'):msg('تكبير ×2','Zoom ×2');centerArtwork()};
 // Compact crumb: surah name + page number in the single top row.
 function updateCrumb(n){const c=$('crumb');if(!c)return;const s=IDX?surahOf(n):0;
  c.textContent=s?`${IDX.surahNames[s-1]} · ${msg('ص','p.')} ${n}`:msg(`صفحة ${n} من 604`,`Page ${n} of 604`);}
@@ -140,6 +146,44 @@ if(toolsBtn&&panel)toolsBtn.onclick=()=>{const open=panel.hidden;panel.hidden=!o
 // transient pill keeps the reading position visible while chrome is hidden.
 function setReading(on){document.body.classList.toggle('reading',on);
  if(on&&panel&&!panel.hidden){panel.hidden=true;if(toolsBtn)toolsBtn.setAttribute('aria-expanded','false')}}
+// Real image pinch zoom: the canvas (official artwork) is scaled/translated
+// inside the fixed .pageview clip window with a CSS transform, so text and
+// marks are magnified themselves, not the app shell. Clamps keep the window
+// covered; at z=1 the transform snaps back to identity.
+let zm={z:1,tx:0,ty:0},WIN=null;
+function zoomLimits(){const pv=stage.querySelector('.pageview');if(!pv||!WIN)return null;
+ const pw=pv.clientWidth,ph=pv.clientHeight,{cl,w}=WIN,z=zm.z;
+ const offL=cl/w*pw,offT=CROP.T*1.42962/w*pw;
+ return{txMin:pw-z*pw/w+offL,txMax:offL,tyMin:ph-z*(pw/w)*1.42962+offT,tyMax:offT}}
+function applyZoom(){const pv=stage.querySelector('.pageview'),cv=pv&&pv.querySelector('canvas');if(!cv)return;
+ const L=zoomLimits();if(L){zm.tx=Math.min(L.txMax,Math.max(L.txMin,zm.tx));zm.ty=Math.min(L.tyMax,Math.max(L.tyMin,zm.ty))}
+ if(zm.z<=1.001){zm.z=1;zm.tx=0;zm.ty=0}
+ cv.style.transform=zm.z===1?'':`translate(${zm.tx.toFixed(1)}px,${zm.ty.toFixed(1)}px) scale(${zm.z.toFixed(3)})`;
+ stage.classList.toggle('imgzoom',zm.z>1);
+}
+function setZoom(z,cx,cy){z=Math.min(4,Math.max(1,z));const pv=stage.querySelector('.pageview');
+ if(pv&&cx!==undefined&&WIN&&zm.z>0){const r=pv.getBoundingClientRect(),pw=pv.clientWidth;
+  const mL=-(WIN.cl/WIN.w)*pw,mT=-(CROP.T*1.42962/WIN.w)*pw;
+  const mx=cx-r.left-mL,my=cy-r.top-mT,k=z/zm.z;
+  zm.tx=mx-(mx-zm.tx)*k;zm.ty=my-(my-zm.ty)*k}
+ zm.z=z;applyZoom()}
+function zoomAtCenter(z){const pv=stage.querySelector('.pageview');if(!pv){zm.z=Math.min(4,Math.max(1,z));applyZoom();return}
+ const r=pv.getBoundingClientRect();setZoom(z,r.left+r.width/2,r.top+r.height/2)}
+let pinch=null,panLast=null;
+stage.addEventListener('touchstart',e=>{
+ if(e.touches.length===2){const a=e.touches[0],b=e.touches[1];
+  pinch={d0:Math.max(20,Math.hypot(a.clientX-b.clientX,a.clientY-b.clientY)),z0:zm.z,mx:(a.clientX+b.clientX)/2,my:(a.clientY+b.clientY)/2};
+  panLast=null;return}
+ if(e.touches.length===1&&zm.z>1)panLast={x:e.touches[0].clientX,y:e.touches[0].clientY}},{passive:true});
+stage.addEventListener('touchmove',e=>{
+ if(pinch&&e.touches.length===2){e.preventDefault();const a=e.touches[0],b=e.touches[1];
+  const d=Math.hypot(a.clientX-b.clientX,a.clientY-b.clientY),mx=(a.clientX+b.clientX)/2,my=(a.clientY+b.clientY)/2;
+  zm.tx+=mx-pinch.mx;zm.ty+=my-pinch.my;pinch.mx=mx;pinch.my=my;
+  setZoom(pinch.z0*d/pinch.d0,mx,my);return}
+ if(zm.z>1&&panLast&&e.touches.length===1){e.preventDefault();
+  zm.tx+=e.touches[0].clientX-panLast.x;zm.ty+=e.touches[0].clientY-panLast.y;
+  panLast={x:e.touches[0].clientX,y:e.touches[0].clientY};applyZoom()}},{passive:false});
+stage.addEventListener('touchend',e=>{if(e.touches.length<2)pinch=null;if(e.touches.length===0)panLast=null},{passive:true});
 // RTL swipe navigation: in an Arabic mushaf the next page sits to the left, so a
 // rightward finger swipe turns forward and a leftward swipe turns back.
 // Guards: single touch only, horizontal-dominant, disabled while zoomed (pan mode).
@@ -151,7 +195,7 @@ stage.addEventListener('touchend',e=>{if(!swiping)return;swiping=false;
  if(Math.abs(stage.scrollTop-swipeT)>4||Math.abs(stage.scrollLeft-swipeL)>4)return;
  const t=e.changedTouches[0],dx=t.clientX-swipeX,dy=t.clientY-swipeY;
  if(Math.abs(dx)<12&&Math.abs(dy)<12){setReading(!document.body.classList.contains('reading'));return}
- if(stage.classList.contains('zoomed'))return;
+ if(zm.z>1)return;
  if(Math.abs(dx)>60&&Math.abs(dx)>Math.abs(dy)*2){if(dx>0){if(current<604)show(current+1)}else{if(current>1)show(current-1)}return}
  if(Math.abs(dy)>70&&Math.abs(dy)>Math.abs(dx)*2)ayahStep(dy<0?1:-1)},{passive:true});
 let mdX=0,mdY=0,mdOn=false;
